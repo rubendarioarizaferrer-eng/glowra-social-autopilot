@@ -47,12 +47,14 @@ def publish_files(files):
     for f in files:
         name = Path(f).name
         url = f"https://cdn.jsdelivr.net/gh/{slug}@{sha}/{name}"
-        for _ in range(10):
-            r = requests.head(url, timeout=30, allow_redirects=True)
-            if r.status_code == 200:
-                break
-            time.sleep(6)
-        else:
-            url = f"https://raw.githubusercontent.com/{slug}/{sha}/{name}"
+        # Calienta la caché de jsDelivr si la red lo permite. En la nube de Claude el proxy bloquea jsDelivr,
+        # pero quien descarga la URL es Meta, no este entorno, así que un fallo aquí no es un error.
+        try:
+            for _ in range(5):
+                if requests.head(url, timeout=20, allow_redirects=True).status_code == 200:
+                    break
+                time.sleep(5)
+        except requests.RequestException:
+            pass
         urls[str(f)] = url
     return urls
