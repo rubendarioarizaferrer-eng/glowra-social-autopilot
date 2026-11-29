@@ -1,0 +1,10 @@
+.env
+.venv/
+cola/
+logs/
+data/fotos/
+data/fondos/
+data/queue.json
+data/history.json
+data/catalog.json
+__pycache__/

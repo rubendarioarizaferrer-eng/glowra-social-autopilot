@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.glowra.autopilot</string>
+  <key>ProgramArguments</key><array>
+    <string>/Users/arizaferrer/.local/bin/uv</string><string>run</string><string>python</string><string>-m</string><string>autopilot</string><string>auto</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/arizaferrer/glowra-social-autopilot</string>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/Users/arizaferrer/.local/bin</string></dict>
+  <key>StartInterval</key><integer>900</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/arizaferrer/glowra-social-autopilot/logs/auto.log</string>
+  <key>StandardErrorPath</key><string>/Users/arizaferrer/glowra-social-autopilot/logs/auto.log</string>
+</dict></plist>

@@ -1,0 +1,17 @@
+[project]
+name = "glowra-social-autopilot"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "composio>=0.35.0",
+    "pillow>=13.0.0",
+    "requests>=2.34.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
