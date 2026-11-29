@@ -1,6 +1,7 @@
 """uv run python -m autopilot <nube|plan|muestra|fondos> [AAAA-MM-DD]
 
 nube     (lo usa la tarea en la nube) genera las piezas que tocan ahora, las aloja y escribe manifest.json
+prueba   como nube pero con la primera pieza del día, para probar el entorno (no publica nada)
 plan     muestra el plan de un día (productos, plantillas, horas)
 muestra  renderiza todas las piezas de un día en media/<fecha>/ para verlas (no publica nada)
 fondos   (en el Mac) genera 2 fondos nuevos con FLUX en el ComfyUI local; luego súbelos con git push
@@ -16,9 +17,10 @@ from .config import ROOT, TZ
 def main(argv):
     cmd = argv[0] if argv else "plan"
     day = date.fromisoformat(argv[1]) if len(argv) > 1 else daily.today()
-    if cmd == "nube":
+    if cmd in ("nube", "prueba"):
         now = datetime.now(TZ)
-        items = daily.due(daily.plan(now.date(), daily.load_products()), now)
+        items = daily.plan(now.date(), daily.load_products())
+        items = items[:1] if cmd == "prueba" else daily.due(items, now)
         manifest = []
         if items:
             from .hosting import publish_files
