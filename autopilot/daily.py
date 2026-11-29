@@ -1,39 +1,27 @@
-"""Tanda diaria: elige productos, genera 4 reels + 3 publicaciones, las pone en la cola como pendientes y arma la página de revisión."""
-import html
-import json
+"""Plan diario determinista: la misma fecha da siempre los mismos productos, plantillas, fondos y música.
+
+Así cada ejecución en la nube puede reconstruir solo las piezas que le tocan, sin guardar estado entre ejecuciones.
+"""
 import random
 from datetime import date, datetime, timedelta
 
 from . import catalog, flux, render
 from .catalog import money
-from .config import COLA, HISTORY, NO_REPEAT_DAYS, POST_SLOTS, QUEUE, REEL_SLOTS, TZ
+from .config import POST_SLOTS, REEL_SLOTS, ROOT, TZ
 
 HASHTAGS = "#glowra #belleza #cuidadopersonal #colombia #pagasalrecibir"
+EPOCH = date(2026, 1, 1)
+OUT = ROOT / "media"
 
 
-def load_queue():
-    return json.loads(QUEUE.read_text()) if QUEUE.exists() else []
-
-
-def save_queue(q):
-    tmp = QUEUE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(q, ensure_ascii=False, indent=1))
-    tmp.replace(QUEUE)
-
-
-def _history():
-    return json.loads(HISTORY.read_text()) if HISTORY.exists() else {}
-
-
-def pick_products(products, n, day, history):
-    """Los menos usados recientemente; evita repetir los de los últimos NO_REPEAT_DAYS días si hay alternativas."""
-    avail = [p for p in products if p["available"] and p["images"]]
-    cutoff = (day - timedelta(days=NO_REPEAT_DAYS)).isoformat()
-    fresh = [p for p in avail if history.get(p["handle"], "") < cutoff]
-    pool = fresh if len(fresh) >= n else avail
-    random.shuffle(pool)
-    pool.sort(key=lambda p: history.get(p["handle"], ""))
-    return (pool * n)[:n]
+def pick_products(products, n, day):
+    """Rotación por fecha: n productos seguidos del catálogo; con 19 productos y 7 al día no se repiten en 2 días."""
+    avail = sorted((p for p in products if p["available"] and p["images"]), key=lambda p: p["handle"])
+    random.Random(7).shuffle(avail)  # orden fijo pero mezclado, para no juntar varias pulseras el mismo día
+    if not avail:
+        return []
+    start = ((day - EPOCH).days * n) % len(avail)
+    return [avail[(start + k) % len(avail)] for k in range(n)]
 
 
 def reel_kind(p, used):
@@ -42,6 +30,11 @@ def reel_kind(p, used):
             "pregunta": True, "oferta": p["compare"] > p["price"]}
     options = [k for k in render.REEL_KINDS if fits[k]] or ["pregunta"]
     return min(options, key=lambda k: (used.count(k), render.REEL_KINDS.index(k)))
+
+
+def post_kind(p, used):
+    fits = {"producto": True, "beneficios": len(p["benefits"]) >= 2, "oferta": p["compare"] > p["price"]}
+    return min([k for k in render.POST_KINDS if fits[k]], key=lambda k: (used.count(k), render.POST_KINDS.index(k)))
 
 
 def caption(p):
@@ -62,83 +55,49 @@ def caption(p):
     return "\n\n".join(parts)
 
 
-def slot_iso(day, hhmm):
+def slot_dt(day, hhmm):
     h, m = map(int, hhmm.split(":"))
-    return datetime(day.year, day.month, day.day, h, m, tzinfo=TZ).isoformat()
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=TZ)
 
 
-def generate(day: date | None = None, new_bgs=2):
-    day = day or datetime.now(TZ).date()
-    q = load_queue()
-    if any(it["date"] == day.isoformat() for it in q):
-        print(f"ya hay una tanda para {day}; nada que hacer")
-        return review_page(day)
-    products = catalog.refresh()
-    if not products:
-        raise SystemExit("catálogo vacío: no puedo generar")
-    flux.new_backgrounds(new_bgs)
+def plan(day, products):
+    chosen = pick_products(products, len(REEL_SLOTS) + len(POST_SLOTS), day)
+    items, used_r, used_p = [], [], []
+    for i, p in enumerate(chosen):
+        if i < len(REEL_SLOTS):
+            kind, variant, slot, n = "reel", reel_kind(p, used_r), REEL_SLOTS[i], i + 1
+            used_r.append(variant)
+        else:
+            kind, slot, n = "post", POST_SLOTS[i - len(REEL_SLOTS)], i - len(REEL_SLOTS) + 1
+            variant = post_kind(p, used_p)
+            used_p.append(variant)
+        items.append({"id": f"{day:%Y%m%d}-{kind}{n}", "kind": kind, "variant": variant, "product": p,
+                      "slot": slot_dt(day, slot), "caption": caption(p)})
+    return items
+
+
+def render_item(it, day):
+    rng = random.Random(it["id"])
     bgs = flux.library()
-    if not bgs:
-        raise SystemExit("no hay fondos en data/fondos")
-    hist = _history()
-    chosen = pick_products(products, len(REEL_SLOTS) + len(POST_SLOTS), day, hist)
-    folder = COLA / day.isoformat()
+    folder = OUT / day.isoformat()
     folder.mkdir(parents=True, exist_ok=True)
-    items = []
-    used = []
-    for i, (slot, p) in enumerate(zip(REEL_SLOTS, chosen)):
-        kind = reel_kind(p, used)
-        used.append(kind)
-        out = folder / f"reel{i + 1}_{p['handle'][:40]}.mp4"
-        render.render_reel(kind, p, random.sample(bgs, min(2, len(bgs))), out)
-        items.append(_item(day, "reel", kind, p, out, slot))
-    for i, (slot, p) in enumerate(zip(POST_SLOTS, chosen[len(REEL_SLOTS):])):
-        fits = {"producto": True, "beneficios": len(p["benefits"]) >= 2, "oferta": p["compare"] > p["price"]}
-        kind = min([k for k in render.POST_KINDS if fits[k]],
-                   key=lambda k: (used.count(k), render.POST_KINDS.index(k)))
-        used.append(kind)
-        out = folder / f"post{i + 1}_{p['handle'][:40]}.jpg"
-        render.render_post(kind, p, random.choice(bgs), out)
-        items.append(_item(day, "post", kind, p, out, slot))
-    for p in chosen:
-        hist[p["handle"]] = day.isoformat()
-    HISTORY.write_text(json.dumps(hist, ensure_ascii=False, indent=1))
-    save_queue(q + items)
-    return review_page(day)
+    if it["kind"] == "reel":
+        out = folder / f"{it['id']}.mp4"
+        render.render_reel(it["variant"], it["product"], rng.sample(bgs, min(2, len(bgs))), out, rng)
+    else:
+        out = folder / f"{it['id']}.jpg"
+        render.render_post(it["variant"], it["product"], rng.choice(bgs), out)
+    return out
 
 
-def _item(day, kind, variant, p, out, slot):
-    return {
-        "id": f"{day:%Y%m%d}-{out.stem.split('_')[0]}",
-        "date": day.isoformat(), "kind": kind, "variant": variant,
-        "product": p["handle"], "title": p["short"], "file": str(out),
-        "caption": caption(p), "slot": slot_iso(day, slot),
-        "status": "pendiente", "instagram": {}, "facebook": {},
-    }
+def due(items, now, before=timedelta(minutes=10), after=timedelta(minutes=50)):
+    """Piezas que le tocan a la ejecución de las hh:15: hora entre 50 min antes y 10 min después de ahora."""
+    return [it for it in items if now - after < it["slot"] <= now + before]
 
 
-def review_page(day):
-    items = [it for it in load_queue() if it["date"] == day.isoformat()]
-    cards = []
-    for it in items:
-        rel = it["file"].split(f"/{day.isoformat()}/")[-1]
-        media = (f'<video src="{rel}" controls playsinline preload="metadata"></video>' if it["kind"] == "reel"
-                 else f'<img src="{rel}" alt="">')
-        hora = datetime.fromisoformat(it["slot"]).strftime("%H:%M")
-        cards.append(f'<article class="{it["status"]}"><div class="m">{media}</div><div class="t">'
-                     f'<b>{it["id"]}</b> · {it["kind"]} ({it["variant"]}) · {hora} Bogotá · <i>{it["status"]}</i>'
-                     f'<pre>{html.escape(it["caption"])}</pre></div></article>')
-    page = COLA / day.isoformat() / "revision.html"
-    page.write_text(f"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>Glowra · tanda {day}</title>
-<style>body{{font:15px -apple-system,sans-serif;background:#f6f1ec;color:#2b1a26;margin:24px}}
-h1{{font-size:22px}}code{{background:#fff;padding:2px 6px;border-radius:4px}}
-section{{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:18px}}
-article{{background:#fff;border-radius:12px;overflow:hidden;box-shadow:0 1px 4px #0002}}
-article.rechazado{{opacity:.4}} .m video,.m img{{width:100%;display:block;background:#000}}
-.t{{padding:12px}} pre{{white-space:pre-wrap;font:13px -apple-system,sans-serif;color:#555}}</style>
-<h1>Tanda del {day}: {len(items)} piezas para Instagram y Facebook</h1>
-<p>Aprobar todo: <code>cd ~/glowra-social-autopilot && uv run python -m autopilot aprobar</code><br>
-Quitar una pieza: <code>uv run python -m autopilot rechazar ID</code> · Estado: <code>uv run python -m autopilot estado</code></p>
-<section>{''.join(cards)}</section>""")
-    return page
+def today():
+    return datetime.now(TZ).date()
+
+
+def load_products(refresh=True):
+    return catalog.refresh() if refresh else catalog.load()

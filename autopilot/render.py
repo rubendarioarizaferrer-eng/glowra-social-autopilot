@@ -9,8 +9,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageStat
 from .catalog import money, photo
 from .config import DATA
 
-AVENIR = "/System/Library/Fonts/Avenir Next.ttc"
-BOLD, DEMI, MED, HEAVY = 0, 2, 5, 8
+FONTS = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+BOLD, DEMI, MED, HEAVY = "ExtraBold", "SemiBold", "Medium", "ExtraBold"
 PLUM, CREAM, GOLD, COPPER, WHITE = "#3a1f3a", "#fdf5ee", "#d8b07a", "#c8694b", "#ffffff"
 FPS, FADE = 30, 0.45
 MUSIC = DATA / "musica"
@@ -18,7 +18,16 @@ MUSIC = DATA / "musica"
 
 def font(size, idx=BOLD):
     from PIL import ImageFont
-    return ImageFont.truetype(AVENIR, size, index=idx)
+    return ImageFont.truetype(str(FONTS / f"Montserrat-{idx}.ttf"), size)
+
+
+def _ffmpeg():
+    import shutil
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        import imageio_ffmpeg
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+    return exe
 
 
 class Canvas:
@@ -167,7 +176,7 @@ def reel_scenes(kind, product, bgs):
         return [
             (s_hook(b(0), [("¿Ya lo conoces?", 80), (product["short"], 120)]), 2.6),
             (s_photo(b(1), product, 0, product["short"], ben[0] if ben else None), 3.2),
-            (s_list(b(1), product, "Lo que te va a gustar", ben or [product["intro"][:60]], 1), 3.6),
+            (s_list(b(1), product, "Lo que te va a gustar", ben, 1) if ben else s_photo(b(1), product, 1, product["short"]), 3.6),
             (s_price(b(0), product), 3.8),
         ]
     # "oferta" (por defecto)
@@ -175,17 +184,17 @@ def reel_scenes(kind, product, bgs):
     return [
         (s_hook(b(0), hook), 2.6),
         (s_photo(b(1), product, 0, product["short"], ben[0] if ben else None), 3.2),
-        (s_list(b(1), product, "Por qué te va a encantar", ben or [product["intro"][:60]], 0), 3.6),
+        (s_list(b(1), product, "Por qué te va a encantar", ben, 0) if ben else s_photo(b(1), product, 1, product["short"]), 3.6),
         (s_price(b(0), product), 4.0),
     ]
 
 
-def _music():
+def _music(rng):
     tracks = sorted(MUSIC.glob("*.mp3"))
-    return random.choice(tracks) if tracks else None
+    return rng.choice(tracks) if tracks else None
 
 
-def render_reel(kind, product, bgs, out: Path):
+def render_reel(kind, product, bgs, out: Path, rng=random):
     scenes = reel_scenes(kind, product, bgs)
     with tempfile.TemporaryDirectory() as tmp:
         clips = []
@@ -194,7 +203,7 @@ def render_reel(kind, product, bgs, out: Path):
             im.save(png)
             n = int(dur * FPS)
             z = f"1+0.06*on/{n}" if i % 2 == 0 else f"1.06-0.06*on/{n}"
-            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-i", str(png), "-vf",
+            subprocess.run([_ffmpeg(), "-y", "-loglevel", "error", "-loop", "1", "-i", str(png), "-vf",
                             f"scale=2160:3840,zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n}:s={RW}x{RH}:fps={FPS},format=yuv420p",
                             "-frames:v", str(n), "-c:v", "libx264", "-crf", "19", str(mp4)], check=True)
             clips.append((mp4, dur))
@@ -206,8 +215,8 @@ def render_reel(kind, product, bgs, out: Path):
             chain.append(f"{prev}[{i}:v]xfade=transition=fade:duration={FADE}:offset={off:.2f}[v{i}]")
             prev = f"[v{i}]"
         total = sum(d for _, d in clips) - FADE * (len(clips) - 1)
-        music = _music()
-        args = ["ffmpeg", "-y", "-loglevel", "error", *inputs]
+        music = _music(rng)
+        args = [_ffmpeg(), "-y", "-loglevel", "error", *inputs]
         fc = ";".join(chain) if chain else "[0:v]null[v0]"
         vmap = prev if chain else "[v0]"
         if music:

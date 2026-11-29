@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta
 
 import pytest
 
-from autopilot import daily, publish
+from autopilot import daily
 from autopilot.catalog import _benefit, money
 from autopilot.config import TZ
 
@@ -10,6 +10,9 @@ from autopilot.config import TZ
 def prod(h="p", price=50000, compare=90000, ben=("Uno largo", "Dos largo", "Tres largo"), imgs=3, cod=True):
     return {"handle": h, "short": h.upper(), "title": h, "price": price, "compare": compare, "available": True,
             "images": ["x"] * imgs, "benefits": list(ben), "intro": "", "cod": cod, "ship_co": True}
+
+
+CAT = [prod(f"p{i:02}") for i in range(19)]
 
 
 def test_money_formato_colombiano():
@@ -33,11 +36,26 @@ def test_caption_sin_pago_al_recibir_si_la_ficha_no_lo_dice():
     assert "Pagas al recibir" not in c and "antes $90.000" in c
 
 
-def test_no_repite_productos_recientes():
-    ps = [prod(f"p{i}") for i in range(10)]
-    hist = {"p0": "2026-11-29", "p1": "2026-11-28"}
-    chosen = daily.pick_products(ps, 7, date(2026, 11, 30), hist)
-    assert {"p0", "p1"}.isdisjoint(p["handle"] for p in chosen)
+def test_plan_determinista_y_completo():
+    a, b = daily.plan(date(2026, 12, 1), CAT), daily.plan(date(2026, 12, 1), CAT)
+    assert [i["id"] for i in a] == [i["id"] for i in b]
+    assert [i["product"]["handle"] for i in a] == [i["product"]["handle"] for i in b]
+    assert sum(i["kind"] == "reel" for i in a) == 4 and sum(i["kind"] == "post" for i in a) == 3
+
+
+def test_no_repite_producto_en_dias_seguidos():
+    d1 = {i["product"]["handle"] for i in daily.plan(date(2026, 12, 1), CAT)}
+    d2 = {i["product"]["handle"] for i in daily.plan(date(2026, 12, 2), CAT)}
+    assert len(d1) == 7 and not d1 & d2
+
+
+def test_cada_pieza_cae_en_una_sola_ejecucion():
+    """Las ejecuciones son a las hh:15 de Bogotá, a veces con unos minutos de retraso."""
+    day = date(2026, 12, 1)
+    items = daily.plan(day, CAT)
+    runs = [datetime(2026, 12, 1, h, 15, tzinfo=TZ) + timedelta(minutes=7) for h in (12, 13, 18, 19, 20, 21)]
+    seen = [it["id"] for r in runs for it in daily.due(items, r)]
+    assert sorted(seen) == sorted(i["id"] for i in items)
 
 
 def test_plantillas_variadas_segun_producto():
@@ -49,39 +67,3 @@ def test_plantillas_variadas_segun_producto():
 
 def test_galeria_solo_con_varias_fotos():
     assert daily.reel_kind(prod(ben=(), imgs=1, compare=0), ["pregunta"]) == "pregunta"
-
-
-def _queue(tmp_path, monkeypatch, slot):
-    monkeypatch.setattr(daily, "QUEUE", tmp_path / "q.json")
-    it = {"id": "a", "date": "2026-11-29", "kind": "reel", "file": "f.mp4", "caption": "c", "slot": slot.isoformat(),
-          "status": "aprobado", "instagram": {}, "facebook": {}, "title": "t"}
-    daily.save_queue([it])
-    calls = []
-    monkeypatch.setattr(publish, "publish_instagram", lambda i: (calls.append(i["id"]), i.update(instagram={"status": "publicado"})))
-    return calls
-
-
-def test_publica_a_su_hora_y_no_antes(tmp_path, monkeypatch):
-    slot = datetime(2026, 11, 29, 12, 15, tzinfo=TZ)
-    calls = _queue(tmp_path, monkeypatch, slot)
-    publish.due(slot - timedelta(minutes=5))
-    assert calls == []
-    publish.due(slot + timedelta(minutes=3))
-    assert calls == ["a"] and daily.load_queue()[0]["status"] == "publicado"
-
-
-def test_muy_tarde_queda_vencido(tmp_path, monkeypatch):
-    slot = datetime(2026, 11, 29, 12, 15, tzinfo=TZ)
-    calls = _queue(tmp_path, monkeypatch, slot)
-    publish.due(slot + timedelta(hours=5))
-    assert calls == [] and daily.load_queue()[0]["instagram"]["status"] == "vencido"
-
-
-def test_pendiente_nunca_se_publica(tmp_path, monkeypatch):
-    slot = datetime(2026, 11, 29, 12, 15, tzinfo=TZ)
-    calls = _queue(tmp_path, monkeypatch, slot)
-    q = daily.load_queue()
-    q[0]["status"] = "pendiente"
-    daily.save_queue(q)
-    publish.due(slot + timedelta(minutes=3))
-    assert calls == []
